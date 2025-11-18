@@ -87,44 +87,19 @@ void mergesort(int * arr, size_t l, size_t r, int* temp) {
    PARALLEL MERGESORT IMPLEMENTATION USING TASKSTART / TASKWAIT 
    ----------------------------------------------------------------------- */
 
-// *** ADDED: task cutoff to avoid creating too many tiny tasks ***
-static const size_t TASK_CUTOFF = 2048; // tweak this for perf on your machine
-
-// *** ADDED: fixed parallel version — each task gets its own temp buffer to avoid races ***
-void mergesort_par(int * arr, size_t l, size_t r, int* temp_parent) {
+// parallel version of mergesort using taskstart/taskwait
+void mergesort_par(int * arr, size_t l, size_t r, int* temp) {
   if (l < r) {
-
-    size_t len = r - l + 1;
-
-    // If range is small, do sequential to avoid task overhead
-    if (len <= TASK_CUTOFF) { // *** ADDED: small-range cutoff ***
-      mergesort(arr, l, r, temp_parent); // reuse parent temp for small ranges
-      return;
-    }
 
     size_t mid = (l+r)/2;
 
-    // *** ADDED: allocate PRIVATE temp buffers per task to avoid data races ***
-    // left segment length = mid - l + 1
-    size_t left_len = mid - l + 1;
-    // right segment length = r - (mid+1) + 1 = r - mid
-    size_t right_len = r - mid;
+    // recursive tasks
+    taskstart([&](){ mergesort_par(arr, l, mid, temp); });      
+    taskstart([&](){ mergesort_par(arr, mid+1, r, temp); });    
 
-    int *temp_left  = new int[left_len];   // *** ADDED ***
-    int *temp_right = new int[right_len];  // *** ADDED ***
+    taskwait(); // wait for both halves  
 
-    // recursive tasks - use per-task temps
-    taskstart([&](){ mergesort_par(arr, l, mid, temp_left); });      // *** ADDED ***
-    taskstart([&](){ mergesort_par(arr, mid+1, r, temp_right); });    // *** ADDED ***
-
-    taskwait(); // wait for both halves  // *** ADDED ***
-
-    // merge into parent buffer (safe - parent buffer not used by children)
-    merge(arr, l, mid+1, r, temp_parent);
-
-    // *** ADDED: free per-task buffers to avoid leaks ***
-    delete[] temp_left;
-    delete[] temp_right;
+    merge(arr, l, mid+1, r, temp);
   }
 }
 
@@ -133,14 +108,15 @@ void mergesort_par(int * arr, size_t l, size_t r, int* temp_parent) {
    ----------------------------------------------------------------------- */
 
 int main (int argc, char* argv[]) {
-  if (argc < 3) {
-    std::cerr<<"Usage: "<<argv[0]<<" <n> <seq|par>"<<std::endl;
+  if (argc < 4) {
+    std::cerr<<"Usage: "<<argv[0]<<" <n> <seq|par> <threads>"<<std::endl;
     return -1;
   }
   
-  // command line parameter
+  // command line parameters
   size_t n = atol(argv[1]);
-  std::string mode = argv[2];   // *** ADDED: read mode ***
+  std::string mode = argv[2];
+  int num_threads = atoi(argv[3]); // *** ADDED: thread count option ***
 
   if (n == 0) {
     std::cerr<<"n must be > 0"<<std::endl;
@@ -159,28 +135,23 @@ int main (int argc, char* argv[]) {
 
   std::vector<int> temp (n);
 
-  // *** ADDED: timing start ***
+  // timing start
   std::chrono::time_point<std::chrono::system_clock> start = std::chrono::system_clock::now();
 
   /* -----------------------------------------------------------------------
      run sequential
      ----------------------------------------------------------------------- */
   if (mode == "seq") {
-
-    mergesort(&(arr[0]), 0, n-1, &(temp[0]));   // (original call)
-
+    mergesort(&(arr[0]), 0, n-1, &(temp[0]));
   }
 
   /* -----------------------------------------------------------------------
      run parallel
      ----------------------------------------------------------------------- */
   else if (mode == "par") {
-
-    // use 4 threads, required by tasking interface
-    doinparallel([&](){                              // *** ADDED: start parallel region with 4 threads ***
-      mergesort_par(&(arr[0]), 0, n-1, &(temp[0]));  // *** ADDED: call fixed parallel mergesort, parent temp passed ***
-    }, 4);                                           // *** ADDED ***
-
+    doinparallel([&](){
+      mergesort_par(&(arr[0]), 0, n-1, &(temp[0]));
+    }, num_threads); // use specified number of threads
   }
 
   else {
@@ -188,11 +159,11 @@ int main (int argc, char* argv[]) {
     return -1;
   }
 
-  // *** ADDED: timing end ***
+  // timing end
   std::chrono::time_point<std::chrono::system_clock> end = std::chrono::system_clock::now();
   std::chrono::duration<double> elapsed_seconds = end-start;
 
-  // display time to cerr
+  // display time
   std::cerr<<elapsed_seconds.count()<<std::endl;
 
   checkMergeSortResult (arr, n);
