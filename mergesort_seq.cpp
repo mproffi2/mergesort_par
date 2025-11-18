@@ -87,19 +87,44 @@ void mergesort(int * arr, size_t l, size_t r, int* temp) {
    PARALLEL MERGESORT IMPLEMENTATION USING TASKSTART / TASKWAIT 
    ----------------------------------------------------------------------- */
 
-// *** ADDED: parallel version of mergesort using taskstart/taskwait ***
-void mergesort_par(int * arr, size_t l, size_t r, int* temp) {
+// *** ADDED: task cutoff to avoid creating too many tiny tasks ***
+static const size_t TASK_CUTOFF = 2048; // tweak this for perf on your machine
+
+// *** ADDED: fixed parallel version — each task gets its own temp buffer to avoid races ***
+void mergesort_par(int * arr, size_t l, size_t r, int* temp_parent) {
   if (l < r) {
+
+    size_t len = r - l + 1;
+
+    // If range is small, do sequential to avoid task overhead
+    if (len <= TASK_CUTOFF) { // *** ADDED: small-range cutoff ***
+      mergesort(arr, l, r, temp_parent); // reuse parent temp for small ranges
+      return;
+    }
 
     size_t mid = (l+r)/2;
 
-    // recursive tasks
-    taskstart([&](){ mergesort_par(arr, l, mid, temp); });      // *** ADDED ***
-    taskstart([&](){ mergesort_par(arr, mid+1, r, temp); });    // *** ADDED ***
+    // *** ADDED: allocate PRIVATE temp buffers per task to avoid data races ***
+    // left segment length = mid - l + 1
+    size_t left_len = mid - l + 1;
+    // right segment length = r - (mid+1) + 1 = r - mid
+    size_t right_len = r - mid;
+
+    int *temp_left  = new int[left_len];   // *** ADDED ***
+    int *temp_right = new int[right_len];  // *** ADDED ***
+
+    // recursive tasks - use per-task temps
+    taskstart([&](){ mergesort_par(arr, l, mid, temp_left); });      // *** ADDED ***
+    taskstart([&](){ mergesort_par(arr, mid+1, r, temp_right); });    // *** ADDED ***
 
     taskwait(); // wait for both halves  // *** ADDED ***
 
-    merge(arr, l, mid+1, r, temp);
+    // merge into parent buffer (safe - parent buffer not used by children)
+    merge(arr, l, mid+1, r, temp_parent);
+
+    // *** ADDED: free per-task buffers to avoid leaks ***
+    delete[] temp_left;
+    delete[] temp_right;
   }
 }
 
@@ -152,8 +177,8 @@ int main (int argc, char* argv[]) {
   else if (mode == "par") {
 
     // use 4 threads, required by tasking interface
-    doinparallel([&](){                              // *** ADDED ***
-      mergesort_par(&(arr[0]), 0, n-1, &(temp[0]));  // *** ADDED ***
+    doinparallel([&](){                              // *** ADDED: start parallel region with 4 threads ***
+      mergesort_par(&(arr[0]), 0, n-1, &(temp[0]));  // *** ADDED: call fixed parallel mergesort, parent temp passed ***
     }, 4);                                           // *** ADDED ***
 
   }
